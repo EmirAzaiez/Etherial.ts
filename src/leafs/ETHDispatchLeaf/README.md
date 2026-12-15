@@ -129,9 +129,10 @@ Le leaf les reconnaît par leur nom dans l'erreur Postgres, comme ETHBookingLeaf
 { name: 'missions_one_active_per_driver', unique: true, fields: ['driver_id'],
   where: { status: ['en_route_to_pickup', 'at_pickup', 'en_route_to_dropoff', 'at_dropoff'] } }
 
-// sur les offres : une seule offre en cours par chauffeur, et une seule offre par chauffeur et par mission
+// sur les offres : une seule offre en cours par chauffeur, et une seule offre par chauffeur et par recherche
+// (une relance « Réessayer » peut redemander aux chauffeurs de la recherche d'avant)
 { name: 'mission_offers_one_pending_per_driver', unique: true, fields: ['driver_id'], where: { status: 'pending' } }
-{ name: 'mission_offers_once_per_driver', unique: true, fields: ['mission_id', 'driver_id'] }
+{ name: 'mission_offers_once_per_search', unique: true, fields: ['mission_id', 'driver_id', 'search_started_at'] }
 
 // sur le registre : une mission n'écrit chaque type de ligne qu'une fois
 { name: 'driver_ledger_entries_once', unique: true, fields: ['mission_id', 'type'], where: { mission_id: { [Op.ne]: null } } }

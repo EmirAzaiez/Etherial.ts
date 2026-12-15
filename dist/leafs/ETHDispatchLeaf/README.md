@@ -129,9 +129,10 @@ Le leaf les reconnaît par leur nom dans l'erreur Postgres, comme ETHBookingLeaf
 { name: 'missions_one_active_per_driver', unique: true, fields: ['driver_id'],
   where: { status: ['en_route_to_pickup', 'at_pickup', 'en_route_to_dropoff', 'at_dropoff'] } }
 
-// sur les offres : une seule offre en cours par chauffeur, et une seule offre par chauffeur et par mission
+// sur les offres : une seule offre en cours par chauffeur, et une seule offre par chauffeur et par recherche
+// (une relance « Réessayer » peut redemander aux chauffeurs de la recherche d'avant)
 { name: 'mission_offers_one_pending_per_driver', unique: true, fields: ['driver_id'], where: { status: 'pending' } }
-{ name: 'mission_offers_once_per_driver', unique: true, fields: ['mission_id', 'driver_id'] }
+{ name: 'mission_offers_once_per_search', unique: true, fields: ['mission_id', 'driver_id', 'search_started_at'] }
 
 // sur le registre : une mission n'écrit chaque type de ligne qu'une fois
 { name: 'driver_ledger_entries_once', unique: true, fields: ['mission_id', 'type'], where: { mission_id: { [Op.ne]: null } } }
@@ -155,12 +156,13 @@ Les montants sont des entiers dans la plus petite unité de la devise : 2 500 FC
 | `scheduled` | `{ searchBeforeMinutes: 20, startBeforeMinutes: 45 }` | Une mission programmée sans chauffeur part en recherche `searchBeforeMinutes` avant l'heure. Son chauffeur attribué peut la démarrer `startBeforeMinutes` avant. |
 | `arrival` | `{ pickupMeters: 150, dropoffMeters: 150, dropoff: true, waitMinutes: 5 }` | L'arrivée n'est acceptée qu'à cette distance du point. `dropoff: false` saute `at_dropoff` : un passager descend sans qu'on l'attende. `waitMinutes` : l'attente avant de pouvoir déclarer le client absent. |
 | `location` | `{ freshSeconds: 30, offlineAfterMinutes: 5 }` | Une position plus vieille que `freshSeconds` ne compte pas. Un chauffeur `available` muet depuis `offlineAfterMinutes` repasse `offline`. |
-| `ledger` | `{}` | `{ debtLimit? }`. Au-delà de cette dette, le chauffeur ne peut plus passer disponible (section 6). Sans `debtLimit`, pas de plafond. |
+| `ledger` | `{}` | `{ debtLimit? }`. Au-delà de cette dette, le chauffeur ne peut plus passer disponible (section 6). Sans `debtLimit` (ou `null`), pas de plafond. Une fonction `() => number \| null` (async possible) est relue à chaque contrôle : le plafond peut vivre dans un réglage du back-office. Si elle échoue, pas de plafond, et une ligne dans le log. |
 | `canGoOnline` | aucun | `(driver, { appVersion }) => string \| null`. Pourquoi ce chauffeur ne peut pas passer disponible, en une phrase pour lui, ou `null`. S'ajoute aux règles du leaf. |
 | `canReceive` | aucun | `(driver, mission) => boolean`. Écarte un candidat après la requête (un livreur à vélo trop loin pour ce restaurant). |
 | `rank` | par distance | `(candidates, mission) => candidates`. Classe les candidats. Faster les classe par temps de trajet réel. |
 | `onTransition` | aucun | `({ mission, from, to, actor, reason, transaction, notices }) => …`. Tourne **dans** la transaction du changement de statut : le projet y écrit ses lignes (outbox, commande livrée…). Une erreur annule le changement. `notices` : les messages que `notify` recevra après le commit pour ce changement, déjà construits. |
 | `notify` | aucun | `(notice) => …`, avec `notice` : `{ kind, to, user_id, mission?, driver?, offer?, data?, transition? }`. Prévient le client ou le chauffeur (section 8). Tourne en arrière-plan après le commit : son échec ne fait jamais échouer le changement. |
+| `hiddenFields` | `{}` | `{ client?, driver?, offer? }` : les colonnes du projet qu'une mission ne montre pas à ce public. `client` : ce que reçoit le client (socket) ; `driver` : le chauffeur de la mission (instantané, historique, socket) ; `offer` : en plus de `driver`, ce qu'un chauffeur voit d'une mission qu'on lui propose. Faster cache au client la commission (`platform_fee`, `driver_earning`) et au chauffeur le téléphone du passager tant qu'il n'a pas accepté. |
 | `task` | `true` | `false` : ce processus ne fait pas tourner la tâche du dispatch (un script, un worker qui la fait tourner ailleurs). |
 | `routes` | `true` | `false` : les routes de l'app chauffeur ne sont pas montées ; le projet écrit les siennes sur les services. |
 | `admin` | — | `{ group?, extend?, collections?, users?, translate? }`. Le groupe du menu (`Dispatch`), une fonction qui modifie une collection avant sa déclaration, les noms des collections, les comptes (`{ model, collection, displayField, secondaryField }`, par défaut `User`, `users`, `email`) et la traduction du back-office (section 9). |
@@ -274,6 +276,7 @@ La même pour tous les projets : c'est ce qui permet une app chauffeur commune. 
 | `PUT /dispatch/me/vehicle` | `{ vehicle_id }`. Choisir le véhicule conduit, hors ligne seulement : c'est son type que lit la recherche. |
 | `POST /dispatch/me/documents` | `{ type, media_id, vehicle_id?, expires_at? }`. Un fichier que le chauffeur a lui-même téléversé par ETHMediaLeaf. Il attend le staff ; celui qu'il remplace, s'il était approuvé, compte jusque-là. |
 | `GET /dispatch/me/ledger` | Le relevé : lignes et solde, `?limit&offset`. |
+| `GET /dispatch/me/earnings` | Les gains (lignes `earning`) par jour du chauffeur : aujourd'hui, chacun des `?days` derniers jours (7, au plus 31, les jours sans mission compris) et le mois en cours. `?tz=Africa/Dakar` : le fuseau du téléphone, UTC s'il est inconnu. |
 | `POST /dispatch/offers/:id/accept`, `POST /dispatch/offers/:id/decline` | Répondre à une offre. |
 | `GET /dispatch/missions`, `GET /dispatch/missions/:id` | L'historique du chauffeur (`?status&limit&offset`), une de ses missions. |
 | `POST /dispatch/missions/:id/start` | Démarrer une mission programmée attribuée. |

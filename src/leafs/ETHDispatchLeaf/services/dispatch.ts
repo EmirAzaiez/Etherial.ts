@@ -20,7 +20,7 @@ import { DispatchCandidate, dispatchModels, sequelize, settings, state, tableOf 
 // ──────────────────────────────────────────────────────────────────────────
 
 const ONE_PENDING_INDEX = 'mission_offers_one_pending_per_driver'
-const ONCE_INDEX = 'mission_offers_once_per_driver'
+const ONCE_INDEX = 'mission_offers_once_per_search'
 
 const SECOND = 1000
 const MINUTE = 60 * SECOND
@@ -28,8 +28,8 @@ const MINUTE = 60 * SECOND
 /**
  * The drivers who may be offered `mission`, the best first: available and
  * approved, with no offer in progress, a fresh position within
- * `radiusMeters` of the pickup, the mission's vehicle type, never offered
- * this mission. The `candidates` nearest as the crow flies, then the
+ * `radiusMeters` of the pickup, the mission's vehicle type, not yet offered
+ * it in this search. The `candidates` nearest as the crow flies, then the
  * project's `canReceive` and `rank`.
  */
 export async function findCandidates(mission: any, options: { transaction?: Transaction | null; now?: Date } = {}): Promise<DispatchCandidate[]> {
@@ -51,7 +51,7 @@ export async function findCandidates(mission: any, options: { transaction?: Tran
            AND d.approval = :approved
            AND l.recorded_at >= :freshSince
            AND ST_DWithin(l.position, ${geographySql(pickup)}, :radius)
-           AND NOT EXISTS (SELECT 1 FROM ${tableOf(MissionOffer)} o WHERE o.mission_id = :missionId AND o.driver_id = d.id)
+           AND NOT EXISTS (SELECT 1 FROM ${tableOf(MissionOffer)} o WHERE o.mission_id = :missionId AND o.driver_id = d.id AND o.search_started_at = :search)
            AND NOT EXISTS (SELECT 1 FROM ${tableOf(MissionOffer)} o WHERE o.driver_id = d.id AND o.status = :pending)
          ORDER BY meters ASC, d.id ASC
          LIMIT :limit`,
@@ -63,6 +63,9 @@ export async function findCandidates(mission: any, options: { transaction?: Tran
                 freshSince: new Date(now.getTime() - config.freshSeconds * SECOND),
                 radius: config.radiusMeters,
                 missionId: mission.id,
+                // Only this search's offers: after « Réessayer » the drivers who let the last one pass are asked again,
+                // or with few drivers around a retry could never reach anyone.
+                search: searchOf(mission),
                 vehicleType,
                 limit: config.candidates,
             },
@@ -148,6 +151,7 @@ export async function sendOffers(mission: any, options: { now?: Date } = {}): Pr
                             driver_id: driver.id,
                             status: OfferStatus.PENDING,
                             expires_at: new Date(now.getTime() + config.offerSeconds * SECOND),
+                            search_started_at: searchOf(locked),
                             distance_meters: candidate.distance_meters,
                         },
                         { transaction: savepoint }
@@ -491,6 +495,11 @@ export async function nearbyDrivers(
 }
 
 /** A move someone else made first (accepted, cancelled meanwhile): nothing to log. */
+/** Which search of the mission runs: its start (a mission searching always has one; its creation for an old row). */
+function searchOf(mission: any): Date {
+    return new Date(mission.search_started_at ?? mission.created_at)
+}
+
 function stale(err: any): boolean {
     return err instanceof DispatchError && err.status === 409
 }

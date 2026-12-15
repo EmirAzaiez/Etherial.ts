@@ -67,7 +67,7 @@ export class MissionStatusHistory extends BaseMissionStatusHistory {}
     freezeTableName: true,
     indexes: [
         { name: 'mission_offers_one_pending_per_driver', unique: true, fields: ['driver_id'], where: { status: 'pending' } },
-        { name: 'mission_offers_once_per_driver', unique: true, fields: ['mission_id', 'driver_id'] },
+        { name: 'mission_offers_once_per_search', unique: true, fields: ['mission_id', 'driver_id', 'search_started_at'] },
         { fields: ['status', 'expires_at'] },
     ],
 })
@@ -238,6 +238,7 @@ export async function offer(mission: any, driver: any, seconds = 12): Promise<an
         driver_id: driver.id,
         status: OfferStatus.PENDING,
         expires_at: new Date(Date.now() + seconds * 1000),
+        search_started_at: mission.search_started_at ?? mission.created_at,
         distance_meters: 500,
     })
 }

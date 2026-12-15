@@ -3,8 +3,8 @@ import { DispatchCandidate } from './options.js';
 /**
  * The drivers who may be offered `mission`, the best first: available and
  * approved, with no offer in progress, a fresh position within
- * `radiusMeters` of the pickup, the mission's vehicle type, never offered
- * this mission. The `candidates` nearest as the crow flies, then the
+ * `radiusMeters` of the pickup, the mission's vehicle type, not yet offered
+ * it in this search. The `candidates` nearest as the crow flies, then the
  * project's `canReceive` and `rank`.
  */
 export declare function findCandidates(mission: any, options?: {

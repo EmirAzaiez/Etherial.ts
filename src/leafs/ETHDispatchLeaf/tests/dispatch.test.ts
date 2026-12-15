@@ -188,6 +188,25 @@ describe('the end of a search', () => {
         assert.deepEqual(await pendingFor(mission), [driver.id])
     })
 
+    it('asks again, in a new search, the drivers who let the last one pass', async () => {
+        const driver = await makeDriver({ at: north(PICKUP, 500) })
+        const mission = await makeMission()
+        await tick()
+        assert.deepEqual(await pendingFor(mission), [driver.id])
+
+        // Within a search, an offer let pass is not made again.
+        await tick({ now: at(13) })
+        assert.deepEqual(await pendingFor(mission), [])
+        await tick({ now: at(61) })
+        assert.equal((await mission.reload()).status, S.NO_DRIVER)
+
+        await transition(mission, S.SEARCHING, { actor: actors.client(mission.user_id) })
+        await placeDriver(driver.id, north(PICKUP, 500))
+        await tick()
+        assert.deepEqual(await pendingFor(mission), [driver.id])
+        assert.equal((await offersOf(mission)).length, 2)
+    })
+
     it('lets a driver finish reading an offer made before the end', async () => {
         const driver = await makeDriver()
         // Its position, fresh at the task's clock.
