@@ -115,6 +115,14 @@ export class HttpAuth implements IEtherialModule {
     }
 
     /**
+     * Whether an auth checker is set: userFromToken can then tell a live account from a token
+     * that is only well signed.
+     */
+    hasAuthChecker(): boolean {
+        return Boolean(this.authChecker)
+    }
+
+    /**
      * Set the custom authentication checker
      */
     setAuthChecker(checker: AuthChecker): void {

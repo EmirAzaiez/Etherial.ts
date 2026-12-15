@@ -48,6 +48,11 @@ export declare class HttpAuth implements IEtherialModule {
      */
     userFromToken(token: string): Promise<any | null>;
     /**
+     * Whether an auth checker is set: userFromToken can then tell a live account from a token
+     * that is only well signed.
+     */
+    hasAuthChecker(): boolean;
+    /**
      * Set the custom authentication checker
      */
     setAuthChecker(checker: AuthChecker): void;
