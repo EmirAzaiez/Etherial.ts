@@ -1,6 +1,6 @@
 {
     "include": ["src/**/*"],
-    "exclude": ["node_modules", "dist", "resources"],
+    "exclude": ["node_modules", "dist", "resources", "src/**/tests/**"],
     
     "compilerOptions": {
       "types": [
