@@ -22,6 +22,9 @@ export interface ReactiveConfig {
     maxHttpBufferSize?: number
 }
 
+/** The longest delay setTimeout keeps (about 24.8 days): a later expiry is waited for in steps. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
 interface ConnectedUser {
     socketId: string
     deviceId?: string
@@ -36,6 +39,7 @@ export class Reactive implements IEtherialModule {
     private config: ReactiveConfig
     private connectedSockets: Map<string, ConnectedUser> = new Map()
     private deviceToSocket: Map<string, Set<string>> = new Map() // deviceId -> socketIds
+    private expiryTimers: Map<string, ReturnType<typeof setTimeout>> = new Map() // socketId -> the end of its token
     private middlewares: SocketMiddleware[] = []
     private globalListeners: ReactiveListener[] = []
 
@@ -140,29 +144,92 @@ export class Reactive implements IEtherialModule {
     }
 
     /**
+     * The account a token opens, or null. With an auth checker (setAuthChecker), the same checks
+     * as an HTTP request: the signature and the expiry, the account still there and allowed, and
+     * the token version (a token revoked by bumping token_version is refused). Without one, the
+     * signature and the expiry only, as before.
+     */
+    private async userIdFromToken(token: unknown): Promise<{ userId: string | number; exp?: number } | null> {
+        const httpAuth = etherial['http_auth']
+        if (!httpAuth || typeof token !== 'string' || !token) return null
+
+        const payload = httpAuth.verifyToken(token)
+        if (!payload) return null
+
+        if (typeof httpAuth.hasAuthChecker === 'function' && httpAuth.hasAuthChecker()) {
+            const user = await httpAuth.userFromToken(token)
+            if (!user) return null
+            const userId = user.id ?? payload.id ?? payload.user_id
+            return userId === undefined || userId === null ? null : { userId, exp: payload.exp }
+        }
+
+        const userId = payload.id || payload.user_id
+        return userId === undefined || userId === null ? null : { userId, exp: payload.exp }
+    }
+
+    /**
+     * Ends the socket's session when its token expires (`exp`, in seconds): it leaves the
+     * account's rooms and gets `deauthenticated` with `{ reason: 'expired' }`, and authenticates
+     * again with a fresh token. Without `exp` the session lasts as long as the socket.
+     */
+    private scheduleExpiry(socket: Socket, exp?: number): void {
+        this.clearExpiry(socket.id)
+        if (typeof exp !== 'number' || !Number.isFinite(exp)) return
+
+        const wait = () => {
+            const left = exp * 1000 - Date.now()
+            if (left <= 0) {
+                this.expiryTimers.delete(socket.id)
+                this.deauthenticateSocket(socket, 'expired').catch(() => {})
+                return
+            }
+            const timer = setTimeout(wait, Math.min(left, MAX_TIMER_MS))
+            // The timer alone never keeps the process alive.
+            ;(timer as any).unref?.()
+            this.expiryTimers.set(socket.id, timer)
+        }
+        wait()
+    }
+
+    private clearExpiry(socketId: string): void {
+        const timer = this.expiryTimers.get(socketId)
+        if (timer) {
+            clearTimeout(timer)
+            this.expiryTimers.delete(socketId)
+        }
+    }
+
+    /**
      * Setup authentication handlers
      */
     private setupAuthHandlers(socket: Socket): void {
-        const httpAuth = etherial['http_auth']
-
         socket.on('auth', async (token: string, callback?: (result: { success: boolean; error?: string }) => void) => {
-            if (!httpAuth) {
+            if (!etherial['http_auth']) {
                 callback?.({ success: false, error: 'Auth module not available' })
                 return
             }
 
             try {
-                const payload = httpAuth.verifyToken(token)
-                if (!payload) {
+                const session = await this.userIdFromToken(token)
+                const socketInfo = this.connectedSockets.get(socket.id)
+
+                if (!session) {
+                    // A refused token ends the session the socket had: it no longer speaks for
+                    // that account (a revoked token sent again after a reconnection).
+                    if (socketInfo?.userId !== undefined) await this.deauthenticateSocket(socket, 'invalid_token')
                     callback?.({ success: false, error: 'Invalid token' })
                     return
                 }
 
-                const userId = payload.id || payload.user_id
+                const { userId, exp } = session
                 const userRoom = `user_${userId}`
 
+                // Another account than the one it had: out of the first one's rooms first.
+                if (socketInfo?.userId !== undefined && String(socketInfo.userId) !== String(userId)) {
+                    await this.deauthenticateSocket(socket, 'switched', false)
+                }
+
                 // Update tracking
-                const socketInfo = this.connectedSockets.get(socket.id)
                 if (socketInfo) {
                     socketInfo.userId = userId
                     socketInfo.rooms.delete('guests')
@@ -181,6 +248,8 @@ export class Reactive implements IEtherialModule {
                     socket.join(`user_${userId}_device_${socketInfo.deviceId}`)
                 }
 
+                this.scheduleExpiry(socket, exp)
+
                 callback?.({ success: true })
                 socket.emit('authenticated', {
                     userId,
@@ -194,21 +263,24 @@ export class Reactive implements IEtherialModule {
         })
 
         socket.on('deauth', async (callback?: (result: { success: boolean }) => void) => {
-            await this.deauthenticateSocket(socket)
+            await this.deauthenticateSocket(socket, 'deauth')
             callback?.({ success: true })
         })
     }
 
     /**
-     * Deauthenticate a socket
+     * Deauthenticate a socket: back to a guest, out of every account room. `notify` false when
+     * it authenticates as someone else right after.
      */
-    private async deauthenticateSocket(socket: Socket): Promise<void> {
+    private async deauthenticateSocket(socket: Socket, reason: string = 'deauth', notify = true): Promise<void> {
+        this.clearExpiry(socket.id)
         const socketInfo = this.connectedSockets.get(socket.id)
 
-        // Leave all rooms except socket.id and 'all'
+        // Leave all rooms except socket.id, 'all' and the device's own room
+        const deviceRoom = socketInfo?.deviceId ? `device_${socketInfo.deviceId}` : null
         const rooms = Array.from(socket.rooms)
         const leavePromises = rooms
-            .filter(room => room !== socket.id && room !== 'all')
+            .filter(room => room !== socket.id && room !== 'all' && room !== deviceRoom)
             .map(room => socket.leave(room))
 
         await Promise.all(leavePromises)
@@ -222,7 +294,19 @@ export class Reactive implements IEtherialModule {
             socketInfo.rooms = new Set(['all', 'guests'])
         }
 
-        socket.emit('deauthenticated')
+        if (notify) socket.emit('deauthenticated', { reason })
+    }
+
+    /**
+     * Ends the socket sessions of an account, the sockets staying connected as guests: after a
+     * password change, a "log out everywhere" (token_version bumped) or a blocked account, so
+     * its open sockets stop receiving its events. They get `deauthenticated` with
+     * `{ reason: 'revoked' }`; a socket with a token still valid can authenticate again.
+     */
+    async deauthUser(userId: string | number): Promise<number> {
+        const sockets = await this.getUserSockets(userId)
+        await Promise.all(sockets.map(socket => this.deauthenticateSocket(socket, 'revoked')))
+        return sockets.length
     }
 
     /**
@@ -255,6 +339,8 @@ export class Reactive implements IEtherialModule {
      */
     private setupDisconnectHandler(socket: Socket): void {
         socket.on('disconnect', (reason) => {
+            this.clearExpiry(socket.id)
+
             // Clean up device tracking
             const socketInfo = this.connectedSockets.get(socket.id)
             if (socketInfo?.deviceId) {

@@ -228,6 +228,13 @@ export class HttpAuth {
         });
     }
     /**
+     * Whether an auth checker is set: userFromToken can then tell a live account from a token
+     * that is only well signed.
+     */
+    hasAuthChecker() {
+        return Boolean(this.authChecker);
+    }
+    /**
      * Set the custom authentication checker
      */
     setAuthChecker(checker) {

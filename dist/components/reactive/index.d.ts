@@ -30,6 +30,7 @@ export declare class Reactive implements IEtherialModule {
     private config;
     private connectedSockets;
     private deviceToSocket;
+    private expiryTimers;
     private middlewares;
     private globalListeners;
     constructor(config?: ReactiveConfig);
@@ -50,13 +51,35 @@ export declare class Reactive implements IEtherialModule {
      */
     private handleConnection;
     /**
+     * The account a token opens, or null. With an auth checker (setAuthChecker), the same checks
+     * as an HTTP request: the signature and the expiry, the account still there and allowed, and
+     * the token version (a token revoked by bumping token_version is refused). Without one, the
+     * signature and the expiry only, as before.
+     */
+    private userIdFromToken;
+    /**
+     * Ends the socket's session when its token expires (`exp`, in seconds): it leaves the
+     * account's rooms and gets `deauthenticated` with `{ reason: 'expired' }`, and authenticates
+     * again with a fresh token. Without `exp` the session lasts as long as the socket.
+     */
+    private scheduleExpiry;
+    private clearExpiry;
+    /**
      * Setup authentication handlers
      */
     private setupAuthHandlers;
     /**
-     * Deauthenticate a socket
+     * Deauthenticate a socket: back to a guest, out of every account room. `notify` false when
+     * it authenticates as someone else right after.
      */
     private deauthenticateSocket;
+    /**
+     * Ends the socket sessions of an account, the sockets staying connected as guests: after a
+     * password change, a "log out everywhere" (token_version bumped) or a blocked account, so
+     * its open sockets stop receiving its events. They get `deauthenticated` with
+     * `{ reason: 'revoked' }`; a socket with a token still valid can authenticate again.
+     */
+    deauthUser(userId: string | number): Promise<number>;
     /**
      * Setup custom event listeners
      */
